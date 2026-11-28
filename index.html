@@ -1,0 +1,1365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Who's This</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+
+<!--
+  "Who's This" — complete bundled app (PROJECT_SPEC.md).
+
+  Single file, no server, no build step: everything from the incremental
+  build steps (db.js, face.js, clustering.js, patient capture, caregiver
+  import/tagging, review queue, export/import) is combined here.
+
+  Distribution model (§7): open this file directly (file://), or "Add to
+  Home Screen". face-api.js is still loaded via CDN + import map here for
+  convenience — for the real offline single-file build, inline the library
+  and model weights instead (see the comment near loadModels()).
+
+  IMPORTANT — mode switching is NOT access-controlled. The Patient/Caregiver
+  toggle below is a plain UI switch with no PIN or lock, so right now
+  anyone holding the device can reach caregiver tools. That's a known gap,
+  not a deliberate security decision — worth solving before real deployment,
+  not part of this v1 build.
+-->
+
+<script type="importmap">
+{
+  "imports": {
+    "face-api.js": "https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.esm.js"
+  }
+}
+</script>
+
+<style>
+  :root{
+    --oat: #EDE6D6;
+    --card: #FBF8F2;
+    --ink: #332920;
+    --ink-soft: #5C5245;
+    --gold: #C98A2C;
+    --gold-soft: #F1DDB3;
+    --teal: #3F6E5E;
+    --teal-soft: #DCE8E2;
+    --teal-deep: #2C4E42;
+    --slate: #6B7280;
+    --slate-soft: #E4E6E8;
+    --line: #E5DCC7;
+    --ring: rgba(63,110,94,0.25);
+  }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; padding:0; }
+  body{
+    background: #DCD3BF;
+    font-family:'Atkinson Hyperlegible', sans-serif;
+    color: var(--ink);
+    min-height:100vh;
+    display:flex; flex-direction:column; align-items:center;
+    padding:28px 12px 60px; gap:14px;
+  }
+
+  .mode-switcher{
+    display:flex; gap:8px;
+    background:#CFC5AE; padding:6px; border-radius:14px;
+  }
+  .mode-switcher button{
+    font-family:'Atkinson Hyperlegible', sans-serif;
+    font-size:13px; font-weight:700;
+    border:none; background:transparent; color:#5C5245;
+    padding:9px 16px; border-radius:10px; cursor:pointer;
+  }
+  .mode-switcher button.active{ background:var(--ink); color:#F5F0E6; }
+
+  .phone{
+    width:380px; max-width:94vw; min-height:740px;
+    background: var(--card);
+    border-radius:44px;
+    border: 10px solid #2A241C;
+    box-shadow: 0 30px 60px -20px rgba(30,25,15,0.5);
+    overflow:hidden;
+    position:relative;
+    display:flex; flex-direction:column;
+  }
+  .notch{
+    position:absolute; top:0; left:50%; transform:translateX(-50%);
+    width:130px; height:26px; background:#2A241C;
+    border-bottom-left-radius:16px; border-bottom-right-radius:16px; z-index:20;
+  }
+
+  .info-btn{
+    position:absolute; top:10px; right:18px;
+    width:30px; height:30px; border-radius:50%;
+    background:#FFFFFFB0; border: 1.5px solid #C9BEA5;
+    color: var(--ink-soft);
+    font-family:'Fraunces', serif; font-weight:600; font-size:15px;
+    cursor:pointer;
+    display:flex; align-items:center; justify-content:center;
+    z-index:25;
+  }
+
+  .about-btn{
+    position:absolute; top:10px; left:18px;
+    font-family:'Atkinson Hyperlegible', sans-serif;
+    font-size:10.5px; font-weight:700;
+    color: var(--ink-soft);
+    background:#FFFFFFB0; border: 1.5px solid #C9BEA5;
+    border-radius:999px;
+    padding:4px 10px;
+    cursor:pointer;
+    z-index:25;
+  }
+
+  .about-sheet details{
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    background: #FBF8F2;
+  }
+  .about-sheet summary{
+    font-family:'Atkinson Hyperlegible', sans-serif;
+    font-weight:700;
+    font-size:13.5px;
+    color: var(--teal-deep);
+    cursor:pointer;
+  }
+  .about-sheet .diligence-body{
+    font-size:12.5px;
+    line-height:1.6;
+    color: var(--ink-soft);
+    margin-top:10px;
+    white-space:pre-line;
+  }
+  .about-sheet .diligence-body strong{ color: var(--ink); }
+  .about-sheet h4{
+    font-size:12px;
+    text-transform:uppercase;
+    letter-spacing:.04em;
+    color:#9A9082;
+    margin:16px 0 8px;
+  }
+  .about-sheet ul{ margin:0; padding-left:18px; }
+  .about-sheet li{ font-size:12.5px; line-height:1.55; color: var(--ink-soft); margin-bottom:6px; }
+
+  .info-overlay{
+    position:absolute; inset:0;
+    background: rgba(30,25,15,0.45);
+    display:none; align-items:flex-end; justify-content:center;
+    z-index:40;
+  }
+  .info-overlay.open{ display:flex; }
+  .info-sheet{
+    width:100%; max-height:80%;
+    background: var(--card);
+    border-radius:24px 24px 0 0;
+    padding:22px 22px 26px;
+    overflow-y:auto; box-sizing:border-box;
+  }
+  .info-sheet h3{ font-family:'Fraunces', serif; font-weight:600; font-size:19px; margin:0 0 12px; }
+  .info-sheet ul{ margin:0 0 18px; padding-left:18px; }
+  .info-sheet li{ font-size:13.5px; line-height:1.55; color: var(--ink-soft); margin-bottom:10px; }
+  .info-sheet li strong{ color: var(--ink); }
+  .info-close-btn{
+    width:100%; background: var(--teal); color:#F5F0E6; border:none;
+    border-radius:14px; padding:14px; font-size:15px; font-weight:700; cursor:pointer;
+  }
+
+  .screen{ position:absolute; inset:0; display:none; flex-direction:column; }
+  .screen.active{ display:flex; }
+
+  #screen-p-capture, #screen-p-recognized, #screen-p-unsure{ padding:46px 22px 26px; align-items:center; }
+  #screen-p-capture{ justify-content:space-between; text-align:center; }
+  .app-title{ font-family:'Fraunces', serif; font-size:26px; font-weight:500; margin:6px 0 2px; }
+  .app-sub{ font-size:15px; color:var(--ink-soft); max-width:240px; line-height:1.4; }
+  .viewfinder{
+    width:210px; height:210px; border-radius:50%;
+    background: var(--oat); border: 3px dashed #C9BEA5;
+    display:flex; align-items:center; justify-content:center; position:relative;
+  }
+  .viewfinder::after{ content:""; position:absolute; inset:-14px; border-radius:50%; border: 1px solid #C9BEA5; opacity:.5; }
+  .viewfinder svg{ width:60px; height:60px; opacity:.35; }
+  #p-capture-input{ display:none; }
+  .capture-btn{
+    width:84px; height:84px; border-radius:50%;
+    background: var(--teal); border: 6px solid var(--teal-soft);
+    animation: pulse 2.6s infinite; cursor:pointer;
+    display:flex; align-items:center; justify-content:center;
+    margin: 0 auto;
+  }
+  .capture-btn:disabled{ animation:none; opacity:.5; cursor:not-allowed; }
+  .capture-btn svg{ width:32px; height:32px; }
+  @keyframes pulse{
+    0%{ box-shadow: 0 0 0 0 var(--ring); }
+    70%{ box-shadow: 0 0 0 18px rgba(63,110,94,0); }
+    100%{ box-shadow: 0 0 0 0 rgba(63,110,94,0); }
+  }
+  .capture-label{ font-size:15px; font-weight:700; color: var(--teal); margin-top:14px; }
+  .capture-status{ font-size:12.5px; color:#9A9082; margin-top:6px; min-height:16px; }
+
+  #screen-p-recognized, #screen-p-unsure{ text-align:center; justify-content:flex-start; }
+  .back-row{ align-self:flex-start; }
+  .back-btn{
+    border:none; background:none; font-size:15px; font-weight:700;
+    color: var(--ink-soft); cursor:pointer; display:flex; align-items:center; gap:4px; padding:0;
+  }
+  .frame-wrap{
+    margin-top:18px; width:220px; height:220px; border-radius:50%; padding:8px;
+    background: var(--gold-soft); border: 3px solid var(--gold);
+    display:flex; align-items:center; justify-content:center;
+    box-shadow: 0 10px 24px -12px rgba(201,138,44,0.5);
+  }
+  .frame-wrap.slate{ background: var(--slate-soft); border-color: var(--slate); box-shadow: 0 10px 24px -12px rgba(107,114,128,0.35); }
+  .frame-photo{ width:100%; height:100%; border-radius:50%; object-fit:cover; }
+  .badge{
+    margin-top:16px; font-size:12.5px; font-weight:700; letter-spacing:.04em; text-transform:uppercase;
+    color: var(--gold); background: var(--gold-soft); padding:5px 12px; border-radius:999px;
+  }
+  .badge.slate{ color:#4B5259; background: var(--slate-soft); }
+  .person-name{ font-family:'Fraunces', serif; font-size:32px; font-weight:600; margin:12px 0 2px; }
+  .person-rel{ font-size:17px; color: var(--ink-soft); margin-bottom:2px; }
+  .person-qualifier{ font-size:14px; color:#8A7F6D; font-style:italic; margin-bottom:16px; }
+  .detail-card{
+    width:100%; background: var(--oat); border-radius:18px; padding:16px 18px;
+    text-align:left; font-size:14.5px; line-height:1.5; border:1px solid #E5DCC7; margin-bottom:12px;
+  }
+  .unsure-title{ font-family:'Fraunces', serif; font-size:24px; font-weight:500; margin:14px 0 6px; max-width:260px; }
+  .unsure-sub{ font-size:14.5px; color: var(--ink-soft); line-height:1.5; max-width:260px; margin-bottom:20px; }
+  .primary-btn{
+    margin-top:auto; width:100%; background: var(--teal); color:#F5F0E6; border:none;
+    border-radius:16px; padding:15px; font-size:16.5px; font-weight:700; cursor:pointer;
+  }
+  .dark-btn{
+    width:100%; background: var(--ink); color:#F5F0E6; border:none;
+    border-radius:16px; padding:15px; font-size:16.5px; font-weight:700; cursor:pointer;
+  }
+  .retake-btn{
+    margin-top:12px; width:100%; background: transparent; color: var(--ink-soft);
+    border: 2px solid #D8CFBB; border-radius:16px; padding:13px; font-size:15px; font-weight:700; cursor:pointer;
+  }
+
+  .topbar{ padding:44px 20px 14px; background: var(--teal-deep); color:#F2EFE6; }
+  .topbar .eyebrow{ font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:#A9C4B8; margin-bottom:4px; }
+  .topbar h1{ font-family:'Fraunces', serif; font-weight:500; font-size:21px; margin:0; }
+  .topbar p{ font-size:13px; color:#C9DBD2; margin:6px 0 0; line-height:1.4; }
+  .body-scroll{ flex:1; overflow-y:auto; padding:18px 18px 90px; }
+
+  .status-row{ display:flex; align-items:center; gap:8px; font-size:13px; color: var(--ink-soft); margin-bottom:14px; }
+  .dot{ width:8px; height:8px; border-radius:50%; background:#C9BEA5; flex-shrink:0; }
+  .dot.ok{ background: var(--teal); }
+  .dot.err{ background:#C1583F; }
+
+  .select-btn{
+    width:100%; background: var(--teal); color:#F5F0E6; border:none; border-radius:14px; padding:14px;
+    font-size:15px; font-weight:700; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; margin-bottom:8px;
+  }
+  .select-btn:disabled{ opacity:.45; cursor:not-allowed; }
+  #cg-file-input{ display:none; }
+  .threshold-row{ font-size:12px; color:#9A9082; margin-bottom:18px; display:flex; align-items:center; gap:8px; }
+  .threshold-row input{ flex:1; }
+
+  .cluster-summary{ font-size:13px; color: var(--ink-soft); margin-bottom:12px; font-weight:700; }
+  .cluster-card{
+    background:#fff; border:1px solid var(--line); border-radius:16px; padding:12px; margin-bottom:14px;
+    cursor:pointer; transition: box-shadow .15s ease;
+  }
+  .cluster-card:hover{ box-shadow: 0 4px 14px rgba(0,0,0,0.06); }
+  .cluster-photos{ display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap; }
+  .thumb{ width:50px; height:50px; border-radius:10px; object-fit:cover; background: var(--line); flex-shrink:0; }
+  .thumb.more{ display:flex; align-items:center; justify-content:center; background:#EFEAE0; color: var(--ink-soft); font-size:12px; font-weight:700; }
+  .cluster-meta{ display:flex; align-items:center; justify-content:space-between; }
+  .cluster-meta .count{ font-size:13px; color: var(--ink-soft); }
+  .tag-pill{ font-size:11.5px; font-weight:700; color: var(--gold); background: var(--gold-soft); padding:4px 10px; border-radius:999px; }
+  .tag-pill.tagged{ color: var(--teal-deep); background: var(--teal-soft); }
+  .empty-state{ text-align:center; color:#9A9082; font-size:13px; padding:26px 10px; line-height:1.5; }
+
+  .tag-photo-strip{ display:flex; gap:8px; margin-bottom:8px; overflow-x:auto; }
+  .tag-photo-item{ position:relative; flex-shrink:0; }
+  .tag-photo-item img{ width:60px; height:60px; border-radius:12px; object-fit:cover; display:block; }
+  .tag-photo-remove{
+    position:absolute; top:-6px; right:-6px; width:20px; height:20px; border-radius:50%;
+    background: var(--ink); color:#F5F0E6; border: 2px solid var(--card);
+    font-size:12px; font-weight:700; line-height:1; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; padding:0;
+  }
+  .tag-photo-remove:hover{ background:#C1583F; }
+  .tag-strip-hint{ font-size:11.5px; color:#9A9082; margin:0 0 18px; }
+
+  .field-group{ margin-bottom:15px; }
+  .field-label{ font-size:13px; font-weight:700; color: var(--ink-soft); margin-bottom:6px; display:flex; align-items:center; gap:6px; }
+  .optional-tag{ font-size:10.5px; font-weight:700; text-transform:uppercase; color:#9A9082; background:#EFEAE0; padding:2px 7px; border-radius:999px; }
+  .field-input{
+    width:100%; font-family:'Atkinson Hyperlegible', sans-serif; font-size:15.5px;
+    padding:12px 13px; border-radius:12px; border: 1.5px solid var(--line); background:#fff; color: var(--ink);
+  }
+  .field-input:focus{ outline:none; border-color: var(--teal); }
+  .field-hint{ font-size:12px; color:#9A9082; margin-top:5px; line-height:1.4; }
+
+  .collision-note{
+    background: var(--gold-soft); border: 1px solid var(--gold); border-radius: 12px;
+    padding: 11px 13px; font-size: 12.5px; color: #7A5A1E; margin-bottom: 14px; line-height: 1.4; display: none;
+  }
+  .cross-match-panel{ display:none; background: var(--teal-soft); border: 1px solid var(--teal); border-radius: 14px; padding: 15px; margin-bottom: 16px; }
+  .cross-match-title{ font-family:'Fraunces', serif; font-weight:600; font-size:15px; color: var(--teal-deep); margin-bottom:6px; }
+  .cross-match-detail{ font-size:12.5px; color: var(--ink-soft); line-height:1.5; margin-bottom:12px; }
+  .cross-match-actions{ display:flex; gap:8px; }
+  .cross-match-btn{
+    flex:1; font-size:12.5px; font-weight:700; padding:9px; border-radius:10px;
+    border: 1.5px solid var(--teal); background:#fff; color: var(--teal-deep); cursor:pointer;
+  }
+  .cross-match-btn.primary{ background: var(--teal-deep); color:#F5F0E6; border-color: var(--teal-deep); }
+
+  .save-btn{
+    width:100%; background: var(--teal-deep); color:#F5F0E6; border:none; border-radius:14px; padding:14px;
+    font-size:15.5px; font-weight:700; cursor:pointer; margin-top:4px;
+  }
+  .save-btn:disabled{ opacity:.5; cursor:not-allowed; }
+
+  .queue-item{ display:flex; gap:12px; background:#fff; border:1px solid var(--line); border-radius:16px; padding:12px; margin-bottom:12px; align-items:flex-start; }
+  .queue-thumb{ width:52px; height:52px; border-radius:12px; object-fit:cover; background: var(--slate-soft); flex-shrink:0; }
+  .queue-content{ flex:1; min-width:0; }
+  .queue-title{ font-size:13.5px; font-weight:700; margin-bottom:2px; }
+  .queue-sub{ font-size:12px; color:#9A9082; margin-bottom:10px; line-height:1.4; }
+  .queue-actions{ display:flex; gap:8px; flex-wrap:wrap; }
+  .qbtn{ font-size:12px; font-weight:700; border-radius:999px; padding:7px 11px; border: 1.5px solid var(--teal); background: var(--teal-soft); color: var(--teal-deep); cursor:pointer; }
+  .qbtn.secondary{ border-color: var(--line); background:#fff; color: var(--ink-soft); }
+  .quick-tag-form{ margin-top:10px; padding:10px; background:#F7F3E9; border-radius:10px; display:none; }
+  .quick-tag-form.open{ display:block; }
+  .quick-tag-form input{
+    width:100%; font-family:'Atkinson Hyperlegible', sans-serif; font-size:12.5px;
+    padding:8px 10px; border-radius:8px; border:1px solid var(--line); margin-bottom:6px; box-sizing:border-box;
+  }
+  .quick-tag-form .row{ display:flex; gap:6px; }
+  .quick-tag-form .row button{ flex:1; padding:8px; font-size:12px; }
+
+  .stat-row{ display:flex; justify-content:space-between; font-size:13px; color: var(--ink-soft); padding:8px 0; border-bottom: 1px solid var(--line); }
+  .stat-row:last-of-type{ border-bottom:none; }
+  .stat-row strong{ color: var(--ink); }
+  .btn-block{
+    font-family:'Atkinson Hyperlegible', sans-serif; font-size:14px; font-weight:700;
+    padding:12px 16px; border-radius:12px; border:none; cursor:pointer; width:100%;
+  }
+  .btn-block:disabled{ opacity:.45; cursor:not-allowed; }
+  .btn-primary-block{ background: var(--teal); color:#F5F0E6; margin-top:14px; }
+  .btn-dark-block{ background: var(--teal-deep); color:#F5F0E6; }
+  input[type=file]{ font-size:12.5px; width:100%; margin: 10px 0; }
+  .warning-note{
+    background: var(--gold-soft); border:1px solid var(--gold); border-radius:12px;
+    padding:11px 13px; font-size:12px; color:#7A5A1E; line-height:1.5; margin-top:14px;
+  }
+  .result-note{ margin-top:14px; padding:11px 13px; border-radius:12px; font-size:12.5px; line-height:1.5; display:none; }
+  .result-note.ok{ background: var(--teal-soft); border:1px solid var(--teal); color: var(--teal-deep); display:block; }
+  .result-note.err{ background:#F8DCD4; border:1px solid #C1583F; color:#8A3A26; display:block; }
+
+  .cg-tabbar{
+    position:absolute; left:0; right:0; bottom:0;
+    display:flex; background: var(--card);
+    border-top: 1px solid var(--line);
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 15;
+  }
+  .cg-tabbar button{
+    flex:1; background:none; border:none; cursor:pointer;
+    font-family:'Atkinson Hyperlegible', sans-serif;
+    font-size:11.5px; font-weight:700; color:#9A9082;
+    padding:6px 4px; border-radius:10px;
+  }
+  .cg-tabbar button.active{ color: var(--teal-deep); background: var(--teal-soft); }
+
+  .dev-log{
+    width:380px; max-width:94vw;
+    background:#F3EFE4; border-radius:10px; padding:10px 12px;
+    font-size:11px; font-family: ui-monospace, monospace; color:#8A7F6D;
+    max-height:90px; overflow-y:auto; white-space:pre-wrap;
+  }
+</style>
+</head>
+<body>
+
+<div class="mode-switcher">
+  <button id="btn-mode-patient" class="active">Patient</button>
+  <button id="btn-mode-caregiver">Caregiver</button>
+</div>
+
+<div class="phone">
+  <div class="notch"></div>
+  <button class="info-btn" id="btn-info" aria-label="Worth knowing">i</button>
+  <button class="about-btn" id="btn-about">About</button>
+
+  <div class="info-overlay" id="about-overlay">
+    <div class="info-sheet about-sheet">
+      <h3>About this app</h3>
+      <details>
+        <summary>Core Diligence Statement</summary>
+        <div class="diligence-body"><strong>AI Assistance Disclosure</strong>
+This tool was developed with the assistance of Claude (Anthropic), an AI system used for code generation, technical research, and library/dependency evaluation. All product decisions, feature scope, and design direction were made by YK, with Claude acting in a supporting engineering capacity.
+
+Claude's role in this project included:
+— Writing and structuring the application code
+— Researching and evaluating third-party libraries, including security vetting of dependencies before inclusion
+— Proposing architecture and implementation approaches, with tradeoffs presented for review before implementation
+— Iterative testing support during development
+
+This tool was built according to the following standing principles:
+— Privacy-first: no cloud services, no backend server, no third-party data transmission
+— Offline-first: fully functional without an internet connection after initial load
+— Self-contained distribution: delivered as a single file, run locally by each user, with no shared or centralized data store
+— Human review: all code and functionality were reviewed and approved by YK prior to release
+
+This statement describes the development process and does not constitute a warranty of fitness for any particular purpose. Users should evaluate the tool's suitability for their own context, especially where sensitive personal data is involved.</div>
+
+        <h4>Project appendix — Who's This</h4>
+        <ul>
+          <li><strong>Status:</strong> v1 complete</li>
+          <li><strong>Data handled:</strong> Photos and notes related to patient identification, for caregiver support</li>
+          <li><strong>Key dependencies vetted:</strong> face-api.js — evaluated after an initial approach was found unsuitable for identity recognition</li>
+          <li><strong>Known limitations at time of release:</strong> Patient/Caregiver access-control gap noted for resolution prior to broader deployment</li>
+        </ul>
+      </details>
+      <button class="info-close-btn" id="btn-about-close">Close</button>
+    </div>
+  </div>
+
+  <div class="info-overlay" id="info-overlay">
+    <div class="info-sheet">
+      <h3>Worth knowing</h3>
+      <ul>
+        <li><strong>This app can be wrong.</strong> Face matching is a tool, not a certainty — please use your own judgment about who's actually in front of you, especially if a result ever feels off.</li>
+        <li><strong>"Not sure" is intentional, not a bug.</strong> The app is deliberately built to say "ask a caregiver" rather than guess — but a wrong "recognized" result, while meant to be rare, isn't impossible.</li>
+        <li><strong>It gets better with use.</strong> Accuracy improves as more confirmed photos are added for each person over time — early results may be less reliable than later ones.</li>
+        <li><strong>This isn't a medical device.</strong> It's a memory aid, not a diagnostic or clinical tool, and isn't a substitute for professional care or advice.</li>
+        <li><strong>Your data stays on this device.</strong> Nothing is sent anywhere unless a caregiver deliberately creates and shares a backup file.</li>
+        <li><strong>If nothing happens after taking a photo, try again.</strong> On some Android phones, the camera occasionally doesn't hand the photo back to the app properly — a known quirk of the phone's browser, not something wrong with your photo. Tapping the camera button again usually works.</li>
+      </ul>
+      <button class="info-close-btn" id="btn-info-close">Got it</button>
+    </div>
+  </div>
+
+  <div class="screen active" id="screen-p-capture">
+    <div>
+      <div class="app-title">Who's This</div>
+      <div class="app-sub" id="p-capture-subtitle">Loading face recognition…</div>
+    </div>
+    <div class="viewfinder">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#332920" stroke-width="1.3"><path d="M4 8a2 2 0 012-2h1.5l1-1.5h7l1 1.5H18a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V8z"/><circle cx="12" cy="13" r="3.5"/></svg>
+    </div>
+    <div>
+      <input type="file" id="p-capture-input" accept="image/*" capture="environment">
+      <button class="capture-btn" id="btn-p-capture" disabled aria-label="Take a photo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#F5F0E6" stroke-width="2"><path d="M4 8a2 2 0 012-2h1.5l1-1.5h7l1 1.5H18a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V8z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      </button>
+      <div class="capture-label">Tap to see who's here</div>
+      <div class="capture-status" id="p-capture-status"></div>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-p-recognized">
+    <div class="back-row"><button class="back-btn" onclick="showScreen('screen-p-capture')">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg> Back
+    </button></div>
+    <div class="frame-wrap"><img class="frame-photo" id="p-recognized-photo" alt=""></div>
+    <div class="badge">Recognized</div>
+    <div class="person-name" id="p-recognized-name"></div>
+    <div class="person-rel" id="p-recognized-rel"></div>
+    <div class="person-qualifier" id="p-recognized-qualifier"></div>
+    <div class="detail-card" id="p-recognized-notes" style="display:none;"></div>
+    <button class="primary-btn" onclick="showScreen('screen-p-capture')">Done</button>
+  </div>
+
+  <div class="screen" id="screen-p-unsure">
+    <div class="back-row"><button class="back-btn" onclick="showScreen('screen-p-capture')">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg> Back
+    </button></div>
+    <div class="frame-wrap slate"><img class="frame-photo" id="p-unsure-photo" alt=""></div>
+    <div class="badge slate">Not sure yet</div>
+    <div class="unsure-title">We're not certain who this is</div>
+    <div class="unsure-sub">That's okay. A caregiver can help you find out.</div>
+    <button class="dark-btn" onclick="showScreen('screen-p-capture')">Ask a caregiver</button>
+    <button class="retake-btn" onclick="showScreen('screen-p-capture')">Try another photo</button>
+  </div>
+
+  <div class="screen" id="screen-cg-import">
+    <div class="topbar">
+      <div class="eyebrow">Caregiver mode</div>
+      <h1>Add people</h1>
+      <p>Select a batch of photos. We'll group similar faces automatically.</p>
+    </div>
+    <div class="body-scroll">
+      <div class="status-row"><div class="dot" id="cg-status-dot"></div><span id="cg-status-text">Loading face recognition…</span></div>
+      <button class="select-btn" id="btn-cg-select" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#F5F0E6" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 15l4-4 5 5 4-4 5 5"/></svg>
+        Select photos
+      </button>
+      <input type="file" id="cg-file-input" accept="image/*" multiple>
+      <div class="threshold-row">Match strictness: <input type="range" id="cg-input-threshold" min="0.6" max="0.9" step="0.01" value="0.8"> <span id="cg-threshold-val">0.80</span></div>
+      <div id="cg-cluster-summary" class="cluster-summary" style="display:none;"></div>
+      <div id="cg-results"></div>
+      <div class="empty-state" id="cg-empty-state">No photos imported yet.</div>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-cg-tag">
+    <div class="topbar">
+      <button class="back-btn" id="btn-cg-tag-back" style="color:#C9DBD2; margin-bottom:8px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M15 18l-6-6 6-6"/></svg> Back
+      </button>
+      <div class="eyebrow">Caregiver mode</div>
+      <h1>Tag this group</h1>
+      <p>These photos look like the same person. Add their details once.</p>
+    </div>
+    <div class="body-scroll">
+      <div class="tag-photo-strip" id="cg-tag-photo-strip"></div>
+      <div class="tag-strip-hint">Tap the × on any photo that doesn't belong here — it'll become its own group so you can tag it separately.</div>
+
+      <div class="collision-note" id="cg-collision-note"></div>
+      <div class="cross-match-panel" id="cg-cross-match-panel">
+        <div class="cross-match-title">This looks like someone already in your list</div>
+        <div class="cross-match-detail" id="cg-cross-match-detail"></div>
+        <div class="cross-match-actions">
+          <button class="cross-match-btn primary" id="btn-cg-confirm-same">Yes, same person</button>
+          <button class="cross-match-btn" id="btn-cg-confirm-different">No, someone new</button>
+        </div>
+      </div>
+
+      <div class="field-group"><div class="field-label">Name</div><input class="field-input" type="text" id="cg-tag-name" placeholder="e.g. Sarah"></div>
+      <div class="field-group"><div class="field-label">Relationship</div><input class="field-input" type="text" id="cg-tag-relationship" placeholder="e.g. Granddaughter"></div>
+      <div class="field-group">
+        <div class="field-label">Qualifier <span class="optional-tag">Optional</span></div>
+        <input class="field-input" type="text" id="cg-tag-qualifier" placeholder="e.g. from book club">
+        <div class="field-hint">Helps tell apart people with the same name and relationship — also shown to your loved one as a gentle memory cue.</div>
+      </div>
+      <button class="save-btn" id="btn-cg-save">Save person</button>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-cg-review">
+    <div class="topbar">
+      <div class="eyebrow">Caregiver mode</div>
+      <h1>Review queue</h1>
+      <p>Photos we weren't confident about. Help us learn who they are.</p>
+    </div>
+    <div class="body-scroll">
+      <div id="cg-queue-list"></div>
+      <div class="empty-state" id="cg-queue-empty" style="display:none;">Nothing in the queue right now.</div>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-cg-backup">
+    <div class="topbar">
+      <div class="eyebrow">Caregiver mode</div>
+      <h1>Back up &amp; sync</h1>
+      <p>Save your data to a file, or bring in data from another device.</p>
+    </div>
+    <div class="body-scroll">
+      <div class="stat-row"><span>People saved</span><strong id="cg-stat-people">–</strong></div>
+      <div class="stat-row"><span>Items waiting in review</span><strong id="cg-stat-queue">–</strong></div>
+      <button class="btn-block btn-primary-block" id="btn-cg-export">Download backup</button>
+      <div class="warning-note">This file isn't encrypted. Treat it like any file with family names and photos in it. (Encryption for this file is planned for a future version.)</div>
+
+      <div style="margin-top:22px; border-top:1px solid var(--line); padding-top:16px;">
+        <input type="file" id="cg-import-file" accept="application/json">
+        <button class="btn-block btn-dark-block" id="btn-cg-import" disabled>Import backup</button>
+        <div class="result-note" id="cg-import-result"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cg-tabbar" id="cg-tabbar" style="display:none;">
+    <button id="tab-import">Import</button>
+    <button id="tab-review">Review</button>
+    <button id="tab-backup">Backup</button>
+  </div>
+</div>
+
+<div class="dev-log" id="log"></div>
+
+<script type="module">
+import * as faceapi from "face-api.js";
+
+const DB_NAME = "whos-this";
+const DB_VERSION = 1;
+const PERSON_STORE = "people";
+const REVIEW_STORE = "reviewQueue";
+let dbPromise = null;
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = (event) => {
+      const db = event.target.result;
+      if (!db.objectStoreNames.contains(PERSON_STORE)) {
+        const store = db.createObjectStore(PERSON_STORE, { keyPath: "id", autoIncrement: true });
+        store.createIndex("name", "name", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(REVIEW_STORE)) {
+        db.createObjectStore(REVIEW_STORE, { keyPath: "id", autoIncrement: true });
+      }
+    };
+    request.onsuccess = (e) => resolve(e.target.result);
+    request.onerror = (e) => reject(e.target.error);
+  });
+  return dbPromise;
+}
+function reqToPromise(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+function cosineSimilarity(a, b) {
+  let dot = 0, normA = 0, normB = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i]*b[i]; normA += a[i]*a[i]; normB += b[i]*b[i]; }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+const MATCH_THRESHOLD = 0.75;
+const COLLISION_THRESHOLD = 0.75;
+const CROSS_MATCH_THRESHOLD = 0.75;
+const GUESS_FLOOR = 0.5;
+
+async function getAllPeople() {
+  const db = await openDB();
+  return reqToPromise(db.transaction(PERSON_STORE, "readonly").objectStore(PERSON_STORE).getAll());
+}
+async function getReviewQueue() {
+  const db = await openDB();
+  return reqToPromise(db.transaction(REVIEW_STORE, "readonly").objectStore(REVIEW_STORE).getAll());
+}
+async function addPerson({ name, relationship, qualifier = null, embeddings, notes = null }) {
+  const db = await openDB();
+  const now = new Date().toISOString();
+  const person = { name, relationship, qualifier, embeddings, lastVisit: null, notes, createdAt: now, updatedAt: now };
+  return reqToPromise(db.transaction(PERSON_STORE, "readwrite").objectStore(PERSON_STORE).add(person));
+}
+async function addEmbeddingToPerson(id, embedding) {
+  const db = await openDB();
+  const tx = db.transaction(PERSON_STORE, "readwrite");
+  const store = tx.objectStore(PERSON_STORE);
+  const existing = await reqToPromise(store.get(id));
+  existing.embeddings.push(embedding);
+  existing.updatedAt = new Date().toISOString();
+  await reqToPromise(store.put(existing));
+  return existing;
+}
+async function addToReviewQueue(item) {
+  const db = await openDB();
+  return reqToPromise(db.transaction(REVIEW_STORE, "readwrite").objectStore(REVIEW_STORE).add(item));
+}
+async function removeReviewItem(reviewId) {
+  const db = await openDB();
+  await reqToPromise(db.transaction(REVIEW_STORE, "readwrite").objectStore(REVIEW_STORE).delete(reviewId));
+}
+async function findMatches(embedding) {
+  const people = await getAllPeople();
+  const results = people.map((person) => ({
+    person, score: Math.max(...person.embeddings.map((e) => cosineSimilarity(embedding, e))),
+  }));
+  results.sort((a, b) => b.score - a.score);
+  return results;
+}
+async function matchFace(embedding, threshold = MATCH_THRESHOLD) {
+  const matches = await findMatches(embedding);
+  if (matches.length > 0 && matches[0].score >= threshold) {
+    return { status: "recognized", person: matches[0].person, score: matches[0].score };
+  }
+  return { status: "not_sure", bestGuess: matches[0] || null };
+}
+async function checkNameCollision(name, relationship, embedding) {
+  const people = await getAllPeople();
+  const sameLabel = people.filter((p) => p.name.toLowerCase() === name.toLowerCase() && p.relationship.toLowerCase() === relationship.toLowerCase());
+  if (sameLabel.length === 0) return { collision: false };
+  for (const person of sameLabel) {
+    const bestScore = Math.max(...person.embeddings.map((e) => cosineSimilarity(embedding, e)));
+    if (bestScore >= COLLISION_THRESHOLD) return { collision: false, sameAs: person, score: bestScore };
+  }
+  return { collision: true, conflictingPeople: sameLabel };
+}
+async function exportAllData() {
+  const people = await getAllPeople();
+  const reviewQueue = await getReviewQueue();
+  return { exportedAt: new Date().toISOString(), version: DB_VERSION, people, reviewQueue };
+}
+async function importData(data) {
+  if (!data || !Array.isArray(data.people)) throw new Error("Invalid backup file — missing a 'people' list.");
+  const summary = { added: 0, merged: 0, reviewItemsAdded: 0 };
+  for (const incoming of data.people) {
+    if (!incoming.name || !incoming.relationship || !Array.isArray(incoming.embeddings) || incoming.embeddings.length === 0) continue;
+    const firstEmbedding = incoming.embeddings[0];
+    const sameLabel = await checkNameCollision(incoming.name, incoming.relationship, firstEmbedding);
+    if (sameLabel.sameAs) {
+      for (const emb of incoming.embeddings) await addEmbeddingToPerson(sameLabel.sameAs.id, emb);
+      summary.merged++; continue;
+    }
+    const matches = await findMatches(firstEmbedding);
+    const bestMatch = matches[0];
+    if (bestMatch && bestMatch.score >= CROSS_MATCH_THRESHOLD) {
+      for (const emb of incoming.embeddings) await addEmbeddingToPerson(bestMatch.person.id, emb);
+      summary.merged++; continue;
+    }
+    await addPerson({ name: incoming.name, relationship: incoming.relationship, qualifier: incoming.qualifier ?? null, embeddings: incoming.embeddings, notes: incoming.notes ?? null });
+    summary.added++;
+  }
+  if (Array.isArray(data.reviewQueue)) {
+    for (const item of data.reviewQueue) {
+      if (!item.embedding) continue;
+      await addToReviewQueue({ embedding: item.embedding, photoThumbnail: item.photoThumbnail ?? null, bestGuessPersonId: null, bestGuessScore: null });
+      summary.reviewItemsAdded++;
+    }
+  }
+  return summary;
+}
+
+const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model";
+let modelsLoaded = false;
+async function loadModels() {
+  if (modelsLoaded) return;
+  await Promise.all([
+    faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
+    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+  ]);
+  modelsLoaded = true;
+}
+// Lower than face-api's default (0.5) — catches more borderline detections,
+// including close-up faces that fill most of the frame. This only affects
+// whether a face is found at all; it's independent of the match-strictness
+// threshold used later to decide if two found faces are the same person.
+const DETECTION_OPTIONS = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.3 });
+
+function getImgDimensions(el) {
+  return { width: el.naturalWidth || el.width, height: el.naturalHeight || el.height };
+}
+
+/**
+ * Pad an image onto a larger blank canvas so a face that fills (or slightly
+ * exceeds) the original frame no longer touches the edges. Some detectors,
+ * including SSD MobileNetV1, are prone to missing faces that are extremely
+ * close-up/cropped at the frame boundary — padding gives the detector the
+ * surrounding context it expects. Returns the padded canvas plus the pixel
+ * offset needed to translate detected coordinates back into the ORIGINAL
+ * image's coordinate space (so cropping/thumbnails downstream still work
+ * against the original, unpadded image).
+ */
+function createPaddedCanvas(imgEl, paddingRatio = 0.5) {
+  const { width, height } = getImgDimensions(imgEl);
+  const padX = width * paddingRatio;
+  const padY = height * paddingRatio;
+  const canvas = document.createElement('canvas');
+  canvas.width = width + padX * 2;
+  canvas.height = height + padY * 2;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#808080'; // neutral gray — less likely to be mistaken for face-relevant content than white/black
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(imgEl, padX, padY);
+  return { canvas, offsetX: padX, offsetY: padY };
+}
+
+async function detectFacesWithEmbeddings(imageSource) {
+  let detections = await faceapi.detectAllFaces(imageSource, DETECTION_OPTIONS).withFaceLandmarks().withFaceDescriptors();
+
+  if (detections.length === 0) {
+    // Fallback: likely a close-up with the face touching the frame edge —
+    // retry with padding before giving up.
+    const { canvas, offsetX, offsetY } = createPaddedCanvas(imageSource);
+    const paddedDetections = await faceapi.detectAllFaces(canvas, DETECTION_OPTIONS).withFaceLandmarks().withFaceDescriptors();
+    return paddedDetections.map((d) => ({
+      embedding: Array.from(d.descriptor),
+      box: {
+        x: d.detection.box.x - offsetX,
+        y: d.detection.box.y - offsetY,
+        width: d.detection.box.width,
+        height: d.detection.box.height,
+      },
+    }));
+  }
+
+  return detections.map((d) => ({
+    embedding: Array.from(d.descriptor),
+    box: { x: d.detection.box.x, y: d.detection.box.y, width: d.detection.box.width, height: d.detection.box.height },
+  }));
+}
+function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+function cropFaceThumbnail(imgEl, box, padding = 0.25) {
+  const padW = box.width * padding, padH = box.height * padding;
+  const sx = Math.max(0, box.x - padW), sy = Math.max(0, box.y - padH);
+  const sw = Math.min(imgEl.naturalWidth - sx, box.width + padW * 2);
+  const sh = Math.min(imgEl.naturalHeight - sy, box.height + padH * 2);
+  const canvas = document.createElement('canvas');
+  canvas.width = sw; canvas.height = sh;
+  canvas.getContext('2d').drawImage(imgEl, sx, sy, sw, sh, 0, 0, sw, sh);
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+function clusterFaces(faces, threshold) {
+  const clusters = [];
+  for (const face of faces) {
+    let bestCluster = null, bestMinScore = -1;
+    for (const cluster of clusters) {
+      let minScore = Infinity;
+      for (const member of cluster.members) {
+        const score = cosineSimilarity(face.embedding, member.embedding);
+        if (score < minScore) minScore = score;
+      }
+      if (minScore >= threshold && minScore > bestMinScore) { bestMinScore = minScore; bestCluster = cluster; }
+    }
+    if (bestCluster) bestCluster.members.push(face);
+    else clusters.push({ clusterId: clusters.length, members: [face] });
+  }
+  return clusters;
+}
+
+const logEl = document.getElementById('log');
+function log(msg) { logEl.textContent += msg + '\n'; logEl.scrollTop = logEl.scrollHeight; }
+
+const ALL_SCREENS = [
+  'screen-p-capture', 'screen-p-recognized', 'screen-p-unsure',
+  'screen-cg-import', 'screen-cg-tag', 'screen-cg-review', 'screen-cg-backup',
+];
+const CAREGIVER_TAB_SCREENS = ['screen-cg-import', 'screen-cg-review', 'screen-cg-backup'];
+
+window.showScreen = function (id) {
+  ALL_SCREENS.forEach((s) => document.getElementById(s).classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+
+  const cgTabbar = document.getElementById('cg-tabbar');
+  if (CAREGIVER_TAB_SCREENS.includes(id)) {
+    cgTabbar.style.display = 'flex';
+    ['tab-import', 'tab-review', 'tab-backup'].forEach((t) => document.getElementById(t).classList.remove('active'));
+    if (id === 'screen-cg-import') document.getElementById('tab-import').classList.add('active');
+    if (id === 'screen-cg-review') document.getElementById('tab-review').classList.add('active');
+    if (id === 'screen-cg-backup') document.getElementById('tab-backup').classList.add('active');
+  } else {
+    cgTabbar.style.display = 'none';
+  }
+
+  if (id === 'screen-p-capture') { pCaptureInput.value = ''; pCaptureStatus.textContent = ''; }
+  if (id === 'screen-cg-review') refreshQueue();
+  if (id === 'screen-cg-backup') refreshBackupStats();
+};
+
+const infoOverlay = document.getElementById('info-overlay');
+document.getElementById('btn-info').addEventListener('click', () => infoOverlay.classList.add('open'));
+document.getElementById('btn-info-close').addEventListener('click', () => infoOverlay.classList.remove('open'));
+infoOverlay.addEventListener('click', (e) => { if (e.target === infoOverlay) infoOverlay.classList.remove('open'); });
+
+const aboutOverlay = document.getElementById('about-overlay');
+document.getElementById('btn-about').addEventListener('click', () => aboutOverlay.classList.add('open'));
+document.getElementById('btn-about-close').addEventListener('click', () => aboutOverlay.classList.remove('open'));
+aboutOverlay.addEventListener('click', (e) => { if (e.target === aboutOverlay) aboutOverlay.classList.remove('open'); });
+
+const btnModePatient = document.getElementById('btn-mode-patient');
+const btnModeCaregiver = document.getElementById('btn-mode-caregiver');
+btnModePatient.addEventListener('click', () => {
+  btnModePatient.classList.add('active'); btnModeCaregiver.classList.remove('active');
+  showScreen('screen-p-capture');
+});
+btnModeCaregiver.addEventListener('click', () => {
+  btnModeCaregiver.classList.add('active'); btnModePatient.classList.remove('active');
+  showScreen('screen-cg-import');
+});
+
+document.getElementById('tab-import').addEventListener('click', () => showScreen('screen-cg-import'));
+document.getElementById('tab-review').addEventListener('click', () => showScreen('screen-cg-review'));
+document.getElementById('tab-backup').addEventListener('click', () => showScreen('screen-cg-backup'));
+
+(async () => {
+  try {
+    await loadModels();
+    pCaptureSubtitle.textContent = "Point the camera at someone and tap the button.";
+    btnPCapture.disabled = false;
+    cgStatusDot.classList.add('ok'); cgStatusText.textContent = 'Ready'; btnCgSelect.disabled = false;
+    log('Face recognition ready.');
+  } catch (err) {
+    pCaptureSubtitle.textContent = "Couldn't load face recognition — check your connection.";
+    cgStatusText.textContent = 'Failed to load — check your connection';
+    log('Model load error: ' + err.message);
+  }
+})();
+
+const pCaptureSubtitle = document.getElementById('p-capture-subtitle');
+const pCaptureInput = document.getElementById('p-capture-input');
+const btnPCapture = document.getElementById('btn-p-capture');
+const pCaptureStatus = document.getElementById('p-capture-status');
+
+btnPCapture.addEventListener('click', () => pCaptureInput.click());
+
+pCaptureInput.addEventListener('change', async () => {
+  const file = pCaptureInput.files[0];
+  if (!file) return;
+  btnPCapture.disabled = true;
+  pCaptureStatus.textContent = 'Looking…';
+  try {
+    const img = await loadImageFromFile(file);
+    const faces = await detectFacesWithEmbeddings(img);
+    if (faces.length === 0) {
+      pCaptureStatus.textContent = 'No face found — try again.';
+      log('No face detected.');
+      btnPCapture.disabled = false;
+      return;
+    }
+    const face = faces.reduce((a, b) => (a.box.width * a.box.height > b.box.width * b.box.height ? a : b));
+    const result = await matchFace(face.embedding);
+    const thumbnail = cropFaceThumbnail(img, face.box);
+
+    if (result.status === 'recognized') {
+      document.getElementById('p-recognized-photo').src = thumbnail;
+      document.getElementById('p-recognized-name').textContent = result.person.name;
+      document.getElementById('p-recognized-rel').textContent = result.person.relationship;
+      const qEl = document.getElementById('p-recognized-qualifier');
+      qEl.textContent = result.person.qualifier || '';
+      qEl.style.display = result.person.qualifier ? 'block' : 'none';
+      const notesEl = document.getElementById('p-recognized-notes');
+      if (result.person.notes) { notesEl.textContent = result.person.notes; notesEl.style.display = 'block'; }
+      else notesEl.style.display = 'none';
+      log(`Recognized: ${result.person.name} (score ${result.score.toFixed(3)}).`);
+      showScreen('screen-p-recognized');
+    } else {
+      document.getElementById('p-unsure-photo').src = thumbnail;
+      const hasGuess = result.bestGuess && result.bestGuess.score >= GUESS_FLOOR;
+      await addToReviewQueue({
+        embedding: face.embedding, photoThumbnail: thumbnail,
+        bestGuessPersonId: hasGuess ? result.bestGuess.person.id : null,
+        bestGuessScore: hasGuess ? result.bestGuess.score : null,
+      });
+      log(hasGuess
+        ? `Not sure (closest was ${result.bestGuess.person.name}, score ${result.bestGuess.score.toFixed(3)}) — queued for review.`
+        : 'Not sure (no close match) — queued for review.');
+      showScreen('screen-p-unsure');
+    }
+  } catch (err) {
+    pCaptureStatus.textContent = 'Something went wrong.';
+    log('Capture error: ' + err.message);
+  } finally {
+    btnPCapture.disabled = false;
+  }
+});
+
+const cgStatusDot = document.getElementById('cg-status-dot');
+const cgStatusText = document.getElementById('cg-status-text');
+const btnCgSelect = document.getElementById('btn-cg-select');
+const cgFileInput = document.getElementById('cg-file-input');
+const cgInputThreshold = document.getElementById('cg-input-threshold');
+const cgThresholdVal = document.getElementById('cg-threshold-val');
+const cgResults = document.getElementById('cg-results');
+const cgClusterSummary = document.getElementById('cg-cluster-summary');
+const cgEmptyState = document.getElementById('cg-empty-state');
+
+let currentImages = [];
+let currentClusters = [];
+let activeClusterIndex = null;
+
+cgInputThreshold.addEventListener('input', () => { cgThresholdVal.textContent = parseFloat(cgInputThreshold.value).toFixed(2); });
+btnCgSelect.addEventListener('click', () => cgFileInput.click());
+
+cgFileInput.addEventListener('change', async () => {
+  const files = Array.from(cgFileInput.files);
+  if (files.length === 0) return;
+
+  btnCgSelect.disabled = true;
+  cgStatusText.textContent = `Processing ${files.length} photo(s)…`;
+  cgEmptyState.style.display = 'none';
+  cgResults.innerHTML = '';
+  cgClusterSummary.style.display = 'none';
+  log(`Selected ${files.length} photo(s).`);
+
+  try {
+    currentImages = [];
+    const allFaces = [];
+    for (let i = 0; i < files.length; i++) {
+      const img = await loadImageFromFile(files[i]);
+      currentImages.push(img);
+      const faces = await detectFacesWithEmbeddings(img);
+      for (const face of faces) allFaces.push({ imageIndex: i, ...face });
+      log(`Photo ${i + 1}: ${faces.length} face(s) found.`);
+    }
+    if (allFaces.length === 0) {
+      cgStatusText.textContent = 'Ready';
+      cgEmptyState.textContent = 'No faces were found in those photos. Try a different batch.';
+      cgEmptyState.style.display = 'block';
+      btnCgSelect.disabled = false;
+      return;
+    }
+    const threshold = parseFloat(cgInputThreshold.value);
+    currentClusters = clusterFaces(allFaces, threshold);
+    currentClusters.sort((a, b) => b.members.length - a.members.length);
+    currentClusters.forEach((c) => { c.taggedAs = null; });
+
+    log(`Grouped into ${currentClusters.length} cluster(s).`);
+    cgClusterSummary.textContent = `${currentClusters.length} ${currentClusters.length === 1 ? 'person' : 'people'} found in ${files.length} photos`;
+    cgClusterSummary.style.display = 'block';
+    renderClusters();
+    cgStatusText.textContent = 'Ready';
+  } catch (err) {
+    log('Error: ' + err.message);
+    cgStatusText.textContent = 'Something went wrong';
+  } finally {
+    btnCgSelect.disabled = false;
+    cgFileInput.value = '';
+  }
+});
+
+function renderClusters() {
+  cgResults.innerHTML = '';
+  currentClusters.forEach((cluster, idx) => {
+    const card = document.createElement('div');
+    card.className = 'cluster-card';
+    card.addEventListener('click', () => openTaggingScreen(idx));
+
+    const photosRow = document.createElement('div');
+    photosRow.className = 'cluster-photos';
+    const shown = cluster.members.slice(0, 4);
+    shown.forEach((member) => {
+      const img = document.createElement('img');
+      img.className = 'thumb';
+      img.src = cropFaceThumbnail(currentImages[member.imageIndex], member.box);
+      photosRow.appendChild(img);
+    });
+    if (cluster.members.length > shown.length) {
+      const more = document.createElement('div');
+      more.className = 'thumb more';
+      more.textContent = `+${cluster.members.length - shown.length}`;
+      photosRow.appendChild(more);
+    }
+    card.appendChild(photosRow);
+
+    const meta = document.createElement('div');
+    meta.className = 'cluster-meta';
+    const pillClass = cluster.taggedAs ? 'tag-pill tagged' : 'tag-pill';
+    const pillText = cluster.taggedAs ? `Tagged · ${cluster.taggedAs.name}` : 'Needs a name';
+    meta.innerHTML = `<span class="count">${cluster.members.length} photo${cluster.members.length === 1 ? '' : 's'}</span><span class="${pillClass}">${pillText}</span>`;
+    card.appendChild(meta);
+
+    cgResults.appendChild(card);
+  });
+}
+
+const cgTagPhotoStrip = document.getElementById('cg-tag-photo-strip');
+const cgTagName = document.getElementById('cg-tag-name');
+const cgTagRelationship = document.getElementById('cg-tag-relationship');
+const cgTagQualifier = document.getElementById('cg-tag-qualifier');
+const cgCollisionNote = document.getElementById('cg-collision-note');
+const cgCrossMatchPanel = document.getElementById('cg-cross-match-panel');
+const cgCrossMatchDetail = document.getElementById('cg-cross-match-detail');
+const btnCgConfirmSame = document.getElementById('btn-cg-confirm-same');
+const btnCgConfirmDifferent = document.getElementById('btn-cg-confirm-different');
+const btnCgSave = document.getElementById('btn-cg-save');
+const btnCgTagBack = document.getElementById('btn-cg-tag-back');
+
+let pendingSave = null;
+
+btnCgTagBack.addEventListener('click', () => showScreen('screen-cg-import'));
+
+function openTaggingScreen(clusterIndex) {
+  activeClusterIndex = clusterIndex;
+  renderTagPhotoStrip();
+  const cluster = currentClusters[clusterIndex];
+  const existing = cluster.taggedAs;
+  cgTagName.value = existing ? existing.name : '';
+  cgTagRelationship.value = existing ? existing.relationship : '';
+  cgTagQualifier.value = existing ? existing.qualifier || '' : '';
+  cgCollisionNote.style.display = 'none';
+  cgCrossMatchPanel.style.display = 'none';
+  pendingSave = null;
+  showScreen('screen-cg-tag');
+}
+
+function renderTagPhotoStrip() {
+  const cluster = currentClusters[activeClusterIndex];
+  cgTagPhotoStrip.innerHTML = '';
+  cluster.members.forEach((member, memberIdx) => {
+    const item = document.createElement('div');
+    item.className = 'tag-photo-item';
+    const img = document.createElement('img');
+    img.src = cropFaceThumbnail(currentImages[member.imageIndex], member.box);
+    item.appendChild(img);
+    if (cluster.members.length > 1) {
+      const removeBtn = document.createElement('button');
+      removeBtn.className = 'tag-photo-remove';
+      removeBtn.type = 'button';
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', () => removePhotoFromCluster(memberIdx));
+      item.appendChild(removeBtn);
+    }
+    cgTagPhotoStrip.appendChild(item);
+  });
+}
+
+function removePhotoFromCluster(memberIndex) {
+  const cluster = currentClusters[activeClusterIndex];
+  const [removedMember] = cluster.members.splice(memberIndex, 1);
+  currentClusters.push({ clusterId: currentClusters.length, members: [removedMember], taggedAs: null });
+  log(`Split 1 photo out into a new group (was in cluster ${cluster.clusterId}).`);
+  if (cluster.members.length === 0) {
+    currentClusters.splice(activeClusterIndex, 1);
+    renderClusters();
+    showScreen('screen-cg-import');
+  } else {
+    renderTagPhotoStrip();
+    renderClusters();
+  }
+}
+
+btnCgSave.addEventListener('click', async () => {
+  const name = cgTagName.value.trim();
+  const relationship = cgTagRelationship.value.trim();
+  const qualifier = cgTagQualifier.value.trim() || null;
+  cgCollisionNote.style.display = 'none';
+  cgCrossMatchPanel.style.display = 'none';
+
+  if (!name || !relationship) {
+    cgCollisionNote.style.display = 'block';
+    cgCollisionNote.textContent = 'Name and relationship are both required.';
+    return;
+  }
+
+  const cluster = currentClusters[activeClusterIndex];
+  const embeddings = cluster.members.map((m) => m.embedding);
+  btnCgSave.disabled = true;
+  btnCgSave.textContent = 'Checking…';
+
+  try {
+    const sameLabel = await checkNameCollision(name, relationship, embeddings[0]);
+    if (sameLabel.sameAs) {
+      await saveAsMergeInto(sameLabel.sameAs, embeddings, `Merged ${embeddings.length} embedding(s) into existing "${name}" (score ${sameLabel.score.toFixed(3)}).`);
+      return;
+    }
+    const matches = await findMatches(embeddings[0]);
+    const bestMatch = matches[0];
+    const isCrossNameMatch = bestMatch && bestMatch.score >= CROSS_MATCH_THRESHOLD &&
+      (bestMatch.person.name.toLowerCase() !== name.toLowerCase() || bestMatch.person.relationship.toLowerCase() !== relationship.toLowerCase());
+
+    if (isCrossNameMatch) {
+      pendingSave = { name, relationship, qualifier, embeddings, matchedPerson: bestMatch.person, score: bestMatch.score };
+      cgCrossMatchDetail.textContent = `A face in this group looks like ${bestMatch.person.name} (${bestMatch.person.relationship}${bestMatch.person.qualifier ? ', ' + bestMatch.person.qualifier : ''}), already saved — not "${name}, ${relationship}" as entered. Same person?`;
+      cgCrossMatchPanel.style.display = 'block';
+      btnCgSave.disabled = false;
+      btnCgSave.textContent = 'Save person';
+      return;
+    }
+    if (sameLabel.collision) {
+      await saveAsNewPerson(name, relationship, qualifier, embeddings, `"${name}, ${relationship}" already exists but face didn't match — added as a separate person.`);
+      return;
+    }
+    await saveAsNewPerson(name, relationship, qualifier, embeddings, `Added "${name}" as a new person (${embeddings.length} embedding(s)).`);
+  } catch (err) {
+    cgCollisionNote.style.display = 'block';
+    cgCollisionNote.textContent = 'Something went wrong: ' + err.message;
+    log('Save error: ' + err.message);
+    btnCgSave.disabled = false;
+    btnCgSave.textContent = 'Save person';
+  }
+});
+
+btnCgConfirmSame.addEventListener('click', async () => {
+  if (!pendingSave) return;
+  const { matchedPerson, embeddings, score } = pendingSave;
+  await saveAsMergeInto(matchedPerson, embeddings, `Confirmed same person — merged into "${matchedPerson.name}" (score ${score.toFixed(3)}).`);
+});
+btnCgConfirmDifferent.addEventListener('click', async () => {
+  if (!pendingSave) return;
+  const { name, relationship, qualifier, embeddings } = pendingSave;
+  await saveAsNewPerson(name, relationship, qualifier, embeddings, `Confirmed different person — added "${name}" despite the visual similarity.`);
+});
+async function saveAsMergeInto(person, embeddings, logMessage) {
+  for (const emb of embeddings) await addEmbeddingToPerson(person.id, emb);
+  log(logMessage);
+  finishSave({ name: person.name, relationship: person.relationship, qualifier: person.qualifier });
+}
+async function saveAsNewPerson(name, relationship, qualifier, embeddings, logMessage) {
+  await addPerson({ name, relationship, qualifier, embeddings });
+  log(logMessage);
+  finishSave({ name, relationship, qualifier });
+}
+function finishSave(taggedAs) {
+  currentClusters[activeClusterIndex].taggedAs = taggedAs;
+  pendingSave = null;
+  cgCrossMatchPanel.style.display = 'none';
+  btnCgSave.disabled = false;
+  btnCgSave.textContent = 'Save person';
+  renderClusters();
+  showScreen('screen-cg-import');
+}
+
+const cgQueueList = document.getElementById('cg-queue-list');
+const cgQueueEmpty = document.getElementById('cg-queue-empty');
+
+async function refreshQueue() {
+  const items = await getReviewQueue();
+  const people = await getAllPeople();
+  const peopleById = Object.fromEntries(people.map((p) => [p.id, p]));
+  cgQueueList.innerHTML = '';
+  if (items.length === 0) { cgQueueEmpty.style.display = 'block'; return; }
+  cgQueueEmpty.style.display = 'none';
+  items.sort((a, b) => new Date(b.capturedAt) - new Date(a.capturedAt));
+  items.forEach((item) => renderQueueItem(item, peopleById));
+}
+
+function renderQueueItem(item, peopleById) {
+  const guessPerson = item.bestGuessPersonId != null ? peopleById[item.bestGuessPersonId] : null;
+  const capturedLabel = new Date(item.capturedAt).toLocaleString();
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'queue-item';
+  const thumb = document.createElement('img');
+  thumb.className = 'queue-thumb';
+  if (item.photoThumbnail) thumb.src = item.photoThumbnail;
+  wrapper.appendChild(thumb);
+
+  const content = document.createElement('div');
+  content.className = 'queue-content';
+  const title = document.createElement('div');
+  title.className = 'queue-title';
+  title.textContent = `Captured ${capturedLabel}`;
+  content.appendChild(title);
+
+  const sub = document.createElement('div');
+  sub.className = 'queue-sub';
+  sub.textContent = guessPerson
+    ? `Looked a little like ${guessPerson.name}, but we weren't sure (score ${item.bestGuessScore.toFixed(3)})`
+    : 'No close match found in the current people list';
+  content.appendChild(sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'queue-actions';
+  if (guessPerson) {
+    const btnYes = document.createElement('button');
+    btnYes.className = 'qbtn';
+    btnYes.textContent = `Yes, it's ${guessPerson.name}`;
+    btnYes.addEventListener('click', () => confirmAsExisting(item, guessPerson));
+    actions.appendChild(btnYes);
+    const btnElse = document.createElement('button');
+    btnElse.className = 'qbtn secondary';
+    btnElse.textContent = 'Someone else';
+    btnElse.addEventListener('click', () => wrapper.querySelector('.quick-tag-form').classList.toggle('open'));
+    actions.appendChild(btnElse);
+  } else {
+    const btnNew = document.createElement('button');
+    btnNew.className = 'qbtn';
+    btnNew.textContent = 'Add as new person';
+    btnNew.addEventListener('click', () => wrapper.querySelector('.quick-tag-form').classList.toggle('open'));
+    actions.appendChild(btnNew);
+    const btnDismiss = document.createElement('button');
+    btnDismiss.className = 'qbtn secondary';
+    btnDismiss.textContent = 'Dismiss';
+    btnDismiss.addEventListener('click', () => dismissItem(item));
+    actions.appendChild(btnDismiss);
+  }
+  content.appendChild(actions);
+
+  const form = document.createElement('div');
+  form.className = 'quick-tag-form';
+  form.innerHTML = `
+    <input type="text" class="qt-name" placeholder="Name">
+    <input type="text" class="qt-relationship" placeholder="Relationship">
+    <input type="text" class="qt-qualifier" placeholder="Qualifier (optional)">
+    <div class="row"><button class="qbtn qt-save" type="button">Save</button><button class="qbtn secondary qt-cancel" type="button">Cancel</button></div>
+  `;
+  content.appendChild(form);
+  form.querySelector('.qt-cancel').addEventListener('click', () => form.classList.remove('open'));
+  form.querySelector('.qt-save').addEventListener('click', () => saveQuickTag(item, form));
+
+  wrapper.appendChild(content);
+  cgQueueList.appendChild(wrapper);
+}
+
+async function confirmAsExisting(item, person) {
+  await addEmbeddingToPerson(person.id, item.embedding);
+  await removeReviewItem(item.id);
+  log(`Confirmed queued capture as ${person.name}.`);
+  refreshQueue();
+}
+async function dismissItem(item) {
+  await removeReviewItem(item.id);
+  log('Dismissed a queued capture.');
+  refreshQueue();
+}
+async function saveQuickTag(item, form) {
+  const name = form.querySelector('.qt-name').value.trim();
+  const relationship = form.querySelector('.qt-relationship').value.trim();
+  const qualifier = form.querySelector('.qt-qualifier').value.trim() || null;
+  if (!name || !relationship) { log('Name and relationship are required.'); return; }
+  await addPerson({ name, relationship, qualifier, embeddings: [item.embedding] });
+  await removeReviewItem(item.id);
+  log(`Tagged queued capture as new person "${name}".`);
+  refreshQueue();
+}
+
+const cgStatPeople = document.getElementById('cg-stat-people');
+const cgStatQueue = document.getElementById('cg-stat-queue');
+const btnCgExport = document.getElementById('btn-cg-export');
+const cgImportFile = document.getElementById('cg-import-file');
+const btnCgImport = document.getElementById('btn-cg-import');
+const cgImportResult = document.getElementById('cg-import-result');
+
+async function refreshBackupStats() {
+  const people = await getAllPeople();
+  const queue = await getReviewQueue();
+  cgStatPeople.textContent = people.length;
+  cgStatQueue.textContent = queue.length;
+}
+
+btnCgExport.addEventListener('click', async () => {
+  btnCgExport.disabled = true;
+  btnCgExport.textContent = 'Preparing…';
+  try {
+    const data = await exportAllData();
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url; a.download = `whos-this-backup-${dateStr}.json`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    log(`Exported ${data.people.length} people and ${data.reviewQueue.length} review item(s).`);
+  } catch (err) {
+    log('Export error: ' + err.message);
+  } finally {
+    btnCgExport.disabled = false;
+    btnCgExport.textContent = 'Download backup';
+  }
+});
+
+cgImportFile.addEventListener('change', () => {
+  btnCgImport.disabled = cgImportFile.files.length === 0;
+  cgImportResult.style.display = 'none';
+});
+
+btnCgImport.addEventListener('click', async () => {
+  const file = cgImportFile.files[0];
+  if (!file) return;
+  btnCgImport.disabled = true;
+  btnCgImport.textContent = 'Importing…';
+  cgImportResult.style.display = 'none';
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    const summary = await importData(data);
+    cgImportResult.className = 'result-note ok';
+    cgImportResult.textContent = `Done — ${summary.added} new, ${summary.merged} merged, ${summary.reviewItemsAdded} review item(s) imported. Nothing existing was changed or removed.`;
+    log(`Import complete: ${JSON.stringify(summary)}.`);
+    refreshBackupStats();
+  } catch (err) {
+    cgImportResult.className = 'result-note err';
+    cgImportResult.textContent = 'Import failed: ' + err.message;
+    log('Import error: ' + err.message);
+  } finally {
+    btnCgImport.disabled = false;
+    btnCgImport.textContent = 'Import backup';
+    cgImportFile.value = '';
+  }
+});
+</script>
+
+</body>
+</html>
